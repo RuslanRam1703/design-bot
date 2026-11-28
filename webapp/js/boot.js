@@ -16,7 +16,7 @@
   const status = document.getElementById("boot-status");
   const detail = document.getElementById("boot-detail");
   const retry = document.getElementById("boot-retry");
-  const ring = document.getElementById("boot-ring");
+  const flight = document.getElementById("boot-flight");
   const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const lifetime = new AbortController();
   let activeRequest = null;
@@ -126,29 +126,32 @@
       document.body.appendChild(frame);
     });
   }
-  function syncRing() {
-    if (!ring) return;
+  const cruiseStart = 1.5;
+  function syncFlight() {
+    if (!flight) return;
     if (lifetime.signal.aborted || document.hidden || motion?.matches ||
         (typeof navigator !== "undefined" && navigator.connection?.saveData)) {
-      ring.pause();
-      ring.classList.remove("is-playing");
+      flight.pause();
+      flight.classList.remove("is-playing");
       return;
     }
-    if (!ring.getAttribute("src")) ring.src = "/img/boot-vortex.mp4";
-    // Autoplay restrictions or a media error leave the static ring visible.
-    ring.play().catch(() => {});
+    if (!flight.getAttribute("src")) flight.src = "/img/boot-warp.mp4";
+    // Autoplay restrictions or a media error leave the static star field visible.
+    if (flight.ended) flight.currentTime = cruiseStart;
+    flight.play().catch(() => {});
   }
-  ring?.addEventListener("playing", () => {
-    if (!ring.paused && !lifetime.signal.aborted) ring.classList.add("is-playing");
+  flight?.addEventListener("ended", syncFlight);
+  flight?.addEventListener("playing", () => {
+    if (!flight.paused && !lifetime.signal.aborted) flight.classList.add("is-playing");
   });
-  ring?.addEventListener("error", () => ring.classList.remove("is-playing"));
-  motion?.addEventListener?.("change", syncRing, { signal: lifetime.signal });
+  flight?.addEventListener("error", () => flight.classList.remove("is-playing"));
+  motion?.addEventListener?.("change", syncFlight, { signal: lifetime.signal });
 
   function cleanup() {
     clearTimeout(slowTimer);
     clearTimeout(deadlineTimer);
     lifetime.abort();
-    syncRing();
+    syncFlight();
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
   }
@@ -169,7 +172,7 @@
     if (root) { root.removeAttribute("aria-hidden"); root.removeAttribute("aria-busy"); }
   }
   function onVisibility() {
-    syncRing();
+    syncFlight();
     if (document.hidden) activeRequest?.abort();
   }
   function onPageHide() { cleanup(); }
