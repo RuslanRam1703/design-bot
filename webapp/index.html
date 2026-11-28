@@ -7,12 +7,13 @@
 <style>
 .booting, .booting body { background:#070910; }
 .booting #app { visibility:hidden; }
-#boot-screen { position:fixed; inset:0; z-index:1000; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:32px 24px; padding-bottom:max(32px,env(safe-area-inset-bottom)); background:#070910; color:#f3f5ff; text-align:center; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+#boot-screen { position:fixed; inset:0; z-index:1000; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#070910; color:#f3f5ff; text-align:center; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
 #boot-screen[hidden] { display:none; }
-.boot-emblem { width:144px; height:144px; margin-bottom:30px; flex-shrink:0; background:center / contain no-repeat url("/img/boot-vortex.jpg"); }
-.boot-ring { display:block; width:100%; height:100%; opacity:0; }
-.boot-ring.is-playing { opacity:1; }
-@media (prefers-reduced-motion:reduce) { .boot-ring { display:none; } }
+.boot-scene { position:relative; width:min(100%, 560px, 59.09vh); width:min(100%, 560px, 59.09dvh); aspect-ratio:390 / 660; background:center / contain no-repeat url("/img/boot-warp.jpg"); }
+.boot-scene video { position:absolute; inset:0; width:100%; height:100%; opacity:0; }
+.boot-scene video.is-playing { opacity:1; }
+.boot-copy { position:absolute; top:58%; inset-inline:12px; }
+@media (prefers-reduced-motion:reduce) { .boot-scene video { display:none; } }
 .boot-title { margin:0 0 14px; font-size:23px; line-height:1.3; font-weight:600; letter-spacing:-.5px; }
 #boot-status { margin:0; font-size:15px; line-height:1.5; color:#d3d9ed; }
 #boot-detail { min-height:44px; max-width:285px; margin:12px 0 0; font-size:13px; line-height:1.6; color:#8993af; }
@@ -35,13 +36,15 @@
 </head>
 <body>
   <div id="boot-screen" role="status" aria-live="polite" aria-atomic="true">
-    <div class="boot-emblem" aria-hidden="true">
-      <video id="boot-ring" class="boot-ring" preload="none" muted loop playsinline></video>
+    <div class="boot-scene">
+      <video id="boot-flight" aria-hidden="true" preload="none" muted playsinline></video>
+      <div class="boot-copy">
+        <h1 class="boot-title">Design Assistant</h1>
+        <p id="boot-status">Подготавливаем приложение…</p>
+        <p id="boot-detail">Портфолио, услуги и ваши проекты</p>
+        <button id="boot-retry" type="button" hidden>Повторить загрузку</button>
+      </div>
     </div>
-    <h1 class="boot-title">Design Assistant</h1>
-    <p id="boot-status">Подготавливаем приложение…</p>
-    <p id="boot-detail">Портфолио, услуги и ваши проекты</p>
-    <button id="boot-retry" type="button" hidden>Повторить загрузку</button>
   </div>
   <div id="app" aria-hidden="true" aria-busy="true"></div>
   <script src="/js/calculator.js" defer></script>
