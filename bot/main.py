@@ -113,7 +113,9 @@ async def main() -> None:
     # admin — первым: /admin не должен перехватываться catch-all из start.
     # webapp — тоже раньше faq/start, т.к. должен первым перехватывать
     # web_app_data и ответы в состоянии "ждём файл ТЗ".
-    from bot.access_control import AccessMiddleware
+    from bot.access_control import AccessMiddleware, ChatScopeMiddleware
+    dp.message.outer_middleware(ChatScopeMiddleware())
+    dp.callback_query.outer_middleware(ChatScopeMiddleware())
     dp.message.outer_middleware(AccessMiddleware())
     dp.callback_query.outer_middleware(AccessMiddleware())
     dp.include_router(start.recovery_router)

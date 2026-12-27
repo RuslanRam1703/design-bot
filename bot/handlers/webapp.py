@@ -121,6 +121,17 @@ async def handle_tz_file(message: Message) -> None:
     .animation взаимно исключающие поля одного и того же Update — Telegram
     заполняет ровно одно из них на сообщение, порядок проверок ниже не
     влияет на корректность."""
+    # A queue retry after the attachment was saved must not bind the same
+    # Telegram message to a newly awaiting lead or duplicate a direct relay.
+    source_message_id = getattr(message, "message_id", None)
+    if type(source_message_id) is int and source_message_id > 0:
+        recorded = await content_store.find_recorded_material(message.from_user.id, source_message_id)
+        if recorded is not None:
+            await client_materials_archive.archive_lead_material(message, recorded["id"])
+            await message.answer(texts.TZ_FILE_FORWARDED)
+            return
+    else:
+        source_message_id = None
     lead = await content_store.find_lead_awaiting_file(message.from_user.id)
     if lead is None:
         # Ожидающей заявки нет — материал не записываем и заявку не трогаем
@@ -146,7 +157,10 @@ async def handle_tz_file(message: Message) -> None:
     # Материал сохраняем ДО пересылки — если пересылка упадёт (Telegram API
     # недоступен и т.п.), связь "файл ↔ заявка" всё равно не теряется, её
     # можно будет восстановить вручную через file_id из /admin.
-    stored = await content_store.record_lead_material(lead["id"], file_id, file_unique_id, kind, source)
+    stored = await content_store.record_lead_material(
+        lead["id"], file_id, file_unique_id, kind, source,
+        expected_user_id=message.from_user.id, source_message_id=source_message_id,
+    )
     if not stored:
         await message.answer("Заявка больше не принимает материалы. Файл не прикреплён.")
         return

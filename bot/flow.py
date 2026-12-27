@@ -213,11 +213,28 @@ async def _delete_tracked_transient(message: Message, state: FSMContext) -> None
         await state.update_data(**{_ANCHOR_MSG_KEY: None, _ANCHOR_CHAT_KEY: None})
 
 
+async def discard_pending_case_upload(bot, state: FSMContext) -> None:
+    """A cover uploaded for an uncompleted new case is an orphan on cancel.
+
+    The archive helper checks persistent references before deleting; a
+    successfully saved cover is never removed if a subsequent UI step fails.
+    """
+    from bot.states import AdminStates
+    from bot import media_archive
+
+    if await state.get_state() != AdminStates.add_case_description.state:
+        return
+    data = await state.get_data()
+    if data.get("source_type") == "upload" and media_archive.parse_source_ref(data.get("source_ref")):
+        await media_archive.delete_archive_message(bot, data["source_ref"])
+
+
 async def _cleanup_transient(message: Message, state: FSMContext) -> None:
     """Общая часть для reset_nav_screen и main_menu_cleanup: завершить
     активный сценарий (аварийный выход — RULE 2-совместимо), удалить
     текущий TRANSIENT экран (если был) и триггер. НЕ трогает NAV anchor
     вообще — это исключительно забота вызывающей стороны."""
+    await discard_pending_case_upload(message.bot, state)
     await finish_flow(state)
     await _delete_tracked_transient(message, state)
     await delete_trigger(message)
@@ -400,6 +417,7 @@ async def open_root(
     сценария: одного нажатия достаточно, чтобы и увидеть нужный экран, и
     сбросить старое состояние (иначе следующее случайное сообщение could
     провалиться в хендлер, который всё ещё думает, что сценарий активен)."""
+    await discard_pending_case_upload(message.bot, state)
     await finish_flow(state)
     await open_flow(message, state, text, reply_markup)
 

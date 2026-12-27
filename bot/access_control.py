@@ -160,6 +160,37 @@ async def is_blocked(user_id: int, username: str | None = None, *, bot=None) -> 
     return True
 
 
+class ChatScopeMiddleware(BaseMiddleware):
+    """Client intake runs only in private chats. Never relay unrelated groups.
+
+    The configured owner may explicitly request /archiveid in a group and
+    /reply in the configured private client archive; channel posts use their
+    independent portfolio router. All other group messages/callbacks are ignored.
+    """
+
+    async def __call__(self, handler, event, data):
+        sender = getattr(event, "from_user", None)
+        chat = getattr(event, "chat", None)
+        if chat is None:
+            chat = getattr(getattr(event, "message", None), "chat", None)
+        if sender is None or chat is None:
+            return None
+        if chat.type == "private" and chat.id == sender.id:
+            return await handler(event, data)
+        if chat.type not in ("group", "supergroup") or str(sender.id) != config.DESIGNER_CHAT_ID:
+            return None
+        # Only actual group messages with narrowly scoped commands, not callbacks.
+        text = getattr(event, "text", None)
+        if not isinstance(text, str):
+            return None
+        command = text.split(maxsplit=1)[0].split("@", 1)[0] if text.strip() else ""
+        if command == "/archiveid" or (
+            command == "/reply" and str(chat.id) == config.CLIENT_MATERIALS_CHANNEL
+        ):
+            return await handler(event, data)
+        return None
+
+
 class AccessMiddleware(BaseMiddleware):
     """Reject aggressive bursts before any Redis reads or Telegram replies."""
 

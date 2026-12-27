@@ -36,6 +36,7 @@ Content-Length). То есть удаление архивного сообще�
 import logging
 import re
 from typing import Any
+from aiogram.types import BufferedInputFile
 
 from bot import config
 
@@ -106,15 +107,15 @@ def parse_source_ref(source_ref: str | None) -> tuple[str, int] | None:
     return match.group(1), int(match.group(2))
 
 
-async def send_archive_photo(bot: Any, file_id: str) -> tuple[int, str]:
+async def send_archive_photo(bot: Any, file_id: str | BufferedInputFile) -> tuple[int, str]:
     """Публикует уже полученное ботом фото (по file_id) в архив-канал.
 
     Возвращает (message_id, public_post_url). Бросает MediaArchiveError на
     любой неудаче — тихо вернуть "как будто получилось" здесь нельзя.
 
-    file_id, а не байты: файл уже лежит у Telegram, повторно скачивать его
-    на Render и заливать обратно незачем — ни одного байта картинки через
-    наш сервер не проходит, ровно как в Behance/Telegram-post путях."""
+    Обычное фото передаётся по file_id без скачивания. Изображение, присланное
+    как документ, подготовлено вызывающим кодом как ограниченный BufferedInputFile,
+    потому что Telegram не разрешает менять тип медиа при повторе по file_id."""
     if not is_configured():
         raise MediaArchiveNotConfigured("MEDIA_ARCHIVE_CHANNEL не задан")
     try:

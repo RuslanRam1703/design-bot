@@ -12,6 +12,7 @@
 """
 
 import logging
+from io import BytesIO
 from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
 from html import escape
 import math
@@ -133,7 +134,7 @@ async def _cover_from_source_url(url: str) -> tuple[str, dict[str, str | None]]:
     return cover, {"source_type": "telegram_post", "external_url": normalized, "source_ref": normalized}
 
 
-async def _cover_from_upload(bot: Any, file_id: str) -> tuple[str, dict[str, str | None]]:
+async def _cover_from_upload(bot: Any, file_id: str | BufferedInputFile) -> tuple[str, dict[str, str | None]]:
     """Загруженное фото -> (cover_url, поля источника).
 
     Публикуем фото в публичный архив-канал и берём tokenless CDN-адрес из
@@ -186,7 +187,7 @@ async def _cover_from_upload(bot: Any, file_id: str) -> tuple[str, dict[str, str
         if not resolved:
             await media_archive.delete_archive_message(bot, source_ref)
 
-async def _gallery_image_from_upload(bot: Any, file_id: str) -> tuple[str, str]:
+async def _gallery_image_from_upload(bot: Any, file_id: str | BufferedInputFile) -> tuple[str, str]:
     """Загруженное фото галереи -> (cdn_url, archive_ref).
 
     Тот же путь, что и у обложки (_cover_from_upload выше): фото уходит в
@@ -354,6 +355,7 @@ async def admin_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     текст/фото — без неё пришлось бы заново набирать /admin. Возвращает к
     разделу, с которого начался конкретный мастер (см. _resolve_cancel),
     а не всегда в корень."""
+    await flow.discard_pending_case_upload(callback.bot, state)
     text, markup, next_state, next_data = await _resolve_cancel(await state.get_data())
     await flow.set_data_keep_nav(state, next_data)
     await state.set_state(next_state)
@@ -374,6 +376,7 @@ async def admin_cancel_command(message: Message, state: FSMContext) -> None:
     best-effort чистим то, что реально отслеживается (см.
     flow.cancel_transient и её докстринг про архитектурные границы этого
     best-effort), и только затем показываем новый экран."""
+    await flow.discard_pending_case_upload(message.bot, state)
     text, markup, next_state, next_data = await _resolve_cancel(await state.get_data())
     await flow.cancel_transient(message, state)
     await flow.set_data_keep_nav(state, next_data)
@@ -726,9 +729,11 @@ async def cases_add_photo(message: Message, state: FSMContext) -> None:
     if not _is_valid_image_upload(message):
         await flow.step_from_text(message, state, "Нужно изображение (фото или файл-картинка) 📎.", kb.cancel_keyboard())
         return
-    file_id = message.photo[-1].file_id if message.photo else message.document.file_id
     try:
-        cover, source_fields = await _cover_from_upload(message.bot, file_id)
+        cover, source_fields = await _cover_from_upload(message.bot, await _archive_image_input(message))
+    except ImageDocumentUploadError as exc:
+        await flow.step_from_text(message, state, str(exc), kb.cancel_keyboard())
+        return
     except media_archive.MediaArchiveNotConfigured:
         logger.error("MEDIA_ARCHIVE_CHANNEL не задан — загрузка обложки невозможна (case_id=%s)", data["case_id"])
         await flow.step_from_text(message, state, _ARCHIVE_NOT_CONFIGURED_ERROR, kb.cancel_keyboard())
@@ -1180,6 +1185,51 @@ def _is_valid_image_upload(message: Message) -> bool:
     return bool(message.document and message.document.mime_type and message.document.mime_type.startswith("image/"))
 
 
+class ImageDocumentUploadError(ValueError):
+    """Safe, user-actionable rejection before any public archive write."""
+
+
+_MAX_PHOTO_BYTES = 10_000_000
+
+
+class _BoundedPhotoBuffer(BytesIO):
+    def write(self, data):
+        if self.tell() + len(data) > _MAX_PHOTO_BYTES:
+            raise ImageDocumentUploadError("Файл слишком большой. Пришлите PNG или JPEG до 10 МБ либо отправьте изображение как фото.")
+        return super().write(data)
+
+
+async def _archive_image_input(message: Message) -> str | BufferedInputFile:
+    """Telegram file IDs cannot change media type. Reupload image documents.
+
+    Standard Telegram photos stay zero-copy. Documents are downloaded only
+    from Telegram in a bounded in-memory buffer; no download URL or bot token
+    is exposed. Verify JPEG/PNG signatures before public photo upload.
+    """
+    if message.photo:
+        return message.photo[-1].file_id
+    document = message.document
+    if document is None:
+        raise ImageDocumentUploadError("Пришлите изображение как фото или файл PNG/JPEG.")
+    mime = (document.mime_type or "").lower()
+    if mime not in ("image/png", "image/jpeg", "image/jpg"):
+        raise ImageDocumentUploadError("Для загрузки файлом используйте PNG или JPEG. Другие форматы можно отправить как фото.")
+    size = getattr(document, "file_size", None)
+    if type(size) is int and (size <= 0 or size > _MAX_PHOTO_BYTES):
+        raise ImageDocumentUploadError("Файл слишком большой или пустой. Пришлите PNG или JPEG до 10 МБ.")
+    buf = _BoundedPhotoBuffer()
+    try:
+        await message.bot.download(document.file_id, destination=buf, timeout=30)
+        raw = buf.getvalue()
+    finally:
+        buf.close()
+    if mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return BufferedInputFile(raw, filename="portfolio.png")
+    if mime in ("image/jpeg", "image/jpg") and raw.startswith(b"\xff\xd8\xff"):
+        return BufferedInputFile(raw, filename="portfolio.jpg")
+    raise ImageDocumentUploadError("Содержимое файла не соответствует PNG/JPEG. Проверьте формат изображения.")
+
+
 async def _current_case(case_id: str) -> dict | None:
     return await content_store.get_case_edit(config.DESIGNER_CHAT_ID, case_id)
 
@@ -1209,14 +1259,16 @@ async def case_image_add_receive(message: Message, state: FSMContext) -> None:
         await flow.step_from_text(message, state, "Нужно изображение (фото или файл-картинка) 📎.", kb.cancel_keyboard())
         return
     data = await state.get_data()
-    file_id = message.photo[-1].file_id if message.photo else message.document.file_id
     # Галерея хранится в архив-канале, как и обложки (см.
     # _gallery_image_from_upload). Порядок all-or-nothing: пока картинка не
     # получила CDN-адрес, в кейс не пишется ничего, а созданное архивное
     # сообщение убирается — кейс остаётся ровно таким, каким был, и
     # дизайнер может просто прислать фото ещё раз.
     try:
-        path, archive_ref = await _gallery_image_from_upload(message.bot, file_id)
+        path, archive_ref = await _gallery_image_from_upload(message.bot, await _archive_image_input(message))
+    except ImageDocumentUploadError as exc:
+        await flow.step_from_text(message, state, str(exc), kb.cancel_keyboard())
+        return
     except media_archive.MediaArchiveNotConfigured:
         logger.error("MEDIA_ARCHIVE_CHANNEL не задан — загрузка картинки галереи невозможна (case_id=%s)", data["case_id"])
         await flow.step_from_text(message, state, _ARCHIVE_NOT_CONFIGURED_ERROR, kb.cancel_keyboard())
@@ -1233,8 +1285,23 @@ async def case_image_add_receive(message: Message, state: FSMContext) -> None:
         logger.exception("Unexpected gallery image upload failure (case_id=%s)", data["case_id"])
         await flow.step_from_text(message, state, _COVER_UPLOAD_ERROR, kb.cancel_keyboard())
         return
-    await content_store.add_case_image(message.chat.id, data["case_id"], path, archive_ref=archive_ref, stage=True)
+    try:
+        stored = await content_store.add_case_image(message.chat.id, data["case_id"], path, archive_ref=archive_ref, stage=True)
+    except Exception:
+        logger.exception("Could not save uploaded gallery image")
+        # This helper checks both committed cases and working revisions.
+        await media_archive.delete_archive_message(message.bot, archive_ref)
+        await flow.step_from_text(message, state, "Не удалось сохранить изображение. Повторите загрузку.", kb.cancel_keyboard())
+        return
+    if stored is False:
+        await media_archive.delete_archive_message(message.bot, archive_ref)
+        await flow.step_from_text(message, state, "Кейс больше не доступен. Изображение не добавлено.", kb.cancel_keyboard())
+        return
     case = await _current_case(data["case_id"])
+    if case is None:
+        await media_archive.delete_archive_message(message.bot, archive_ref)
+        await flow.step_from_text(message, state, "Кейс больше не доступен.", kb.cancel_keyboard())
+        return
     # flow.step_from_text (P1-3, Batch 3) — success-переход в case_images_menu
     # (AdminStates-активное, cancel_to="images" сохраняется) — без него
     # /cancel из case_images_menu удалял бы устаревший "Пришлите фото..."
@@ -1580,13 +1647,15 @@ async def case_section_edit_value(message: Message, state: FSMContext) -> None:
         if not _is_valid_image_upload(message):
             await flow.step_from_text(message, state, "Нужно изображение (фото или файл-картинка) 📎.", kb.cancel_keyboard())
             return
-        file_id = message.photo[-1].file_id if message.photo else message.document.file_id
         # Тот же архивный конвейер, что у обложки и галереи (см.
         # _gallery_image_from_upload): save_case_photo писал на диск Render,
         # а он эфемерный — картинка раздела исчезала при следующем деплое.
         # All-or-nothing: пока нет CDN-адреса, в кейс не пишется ничего.
         try:
-            path, archive_ref = await _gallery_image_from_upload(message.bot, file_id)
+            path, archive_ref = await _gallery_image_from_upload(message.bot, await _archive_image_input(message))
+        except ImageDocumentUploadError as exc:
+            await flow.step_from_text(message, state, str(exc), kb.cancel_keyboard())
+            return
         except media_archive.MediaArchiveNotConfigured:
             logger.error("MEDIA_ARCHIVE_CHANNEL не задан — загрузка картинки раздела невозможна (case_id=%s)", case_id)
             await flow.step_from_text(message, state, _ARCHIVE_NOT_CONFIGURED_ERROR, kb.cancel_keyboard())
@@ -1599,7 +1668,17 @@ async def case_section_edit_value(message: Message, state: FSMContext) -> None:
             logger.exception("Unexpected section image upload failure (case_id=%s)", case_id)
             await flow.step_from_text(message, state, _COVER_UPLOAD_ERROR, kb.cancel_keyboard())
             return
-        await content_store.add_case_section_image(message.chat.id, case_id, index, path, archive_ref=archive_ref, stage=True)
+        try:
+            stored = await content_store.add_case_section_image(message.chat.id, case_id, index, path, archive_ref=archive_ref, stage=True)
+        except Exception:
+            logger.exception("Could not save uploaded section image")
+            await media_archive.delete_archive_message(message.bot, archive_ref)
+            await flow.step_from_text(message, state, "Не удалось сохранить изображение. Повторите загрузку.", kb.cancel_keyboard())
+            return
+        if stored is False:
+            await media_archive.delete_archive_message(message.bot, archive_ref)
+            await flow.step_from_text(message, state, "Раздел больше не доступен. Изображение не добавлено.", kb.cancel_keyboard())
+            return
     else:
         if not message.text:
             await flow.step_from_text(message, state, "Нужен текст.", kb.cancel_keyboard())
@@ -1672,7 +1751,6 @@ async def cases_edit_value(message: Message, state: FSMContext) -> None:
         if not _is_valid_image_upload(message):
             await flow.step_from_text(message, state, "Нужно изображение (фото или файл-картинка) 📎.", kb.cancel_keyboard())
             return
-        file_id = message.photo[-1].file_id if message.photo else message.document.file_id
         # Порядок шагов задан Task 6 (lifecycle) и важен именно в таком
         # виде: сперва публикуем НОВОЕ архивное сообщение и резолвим
         # обложку, потом пишем portfolio.json, и только ПОСЛЕ успешной
@@ -1682,7 +1760,10 @@ async def cases_edit_value(message: Message, state: FSMContext) -> None:
         case_before = await _current_case(data["case_id"])
         old_source_ref = case_before.get("source_ref") if case_before else None
         try:
-            value, source_fields = await _cover_from_upload(message.bot, file_id)
+            value, source_fields = await _cover_from_upload(message.bot, await _archive_image_input(message))
+        except ImageDocumentUploadError as exc:
+            await flow.step_from_text(message, state, str(exc), kb.cancel_keyboard())
+            return
         except media_archive.MediaArchiveNotConfigured:
             logger.error("MEDIA_ARCHIVE_CHANNEL не задан — замена обложки невозможна (case_id=%s)", data["case_id"])
             await flow.step_from_text(message, state, _ARCHIVE_NOT_CONFIGURED_ERROR, kb.cancel_keyboard())
@@ -2082,12 +2163,14 @@ async def about_edit_photo(message: Message, state: FSMContext) -> None:
     if not _is_valid_image_upload(message):
         await flow.step_from_text(message, state, "Нужно изображение (фото или файл-картинка) 📎.", kb.cancel_keyboard())
         return
-    file_id = message.photo[-1].file_id if message.photo else message.document.file_id
     # Тот же архивный конвейер, что у обложек, галереи и картинок разделов:
     # save_about_photo писал аватар на эфемерный диск Render, и он исчезал
     # при следующем деплое, оставляя в about.json битый путь.
     try:
-        path, archive_ref = await _gallery_image_from_upload(message.bot, file_id)
+        path, archive_ref = await _gallery_image_from_upload(message.bot, await _archive_image_input(message))
+    except ImageDocumentUploadError as exc:
+        await flow.step_from_text(message, state, str(exc), kb.cancel_keyboard())
+        return
     except media_archive.MediaArchiveNotConfigured:
         logger.error("MEDIA_ARCHIVE_CHANNEL не задан — загрузка аватара невозможна")
         await flow.step_from_text(message, state, _ARCHIVE_NOT_CONFIGURED_ERROR, kb.cancel_keyboard())

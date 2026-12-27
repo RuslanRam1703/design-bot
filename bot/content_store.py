@@ -1974,7 +1974,9 @@ async def add_lead_supplement(
         return lead, next_supplement_id
 
 
-async def record_lead_material(lead_id: int, file_id: str, file_unique_id: str, kind: str, source: str) -> bool:
+async def record_lead_material(lead_id: int, file_id: str, file_unique_id: str, kind: str, source: str,
+                               *, expected_user_id: int | None = None,
+                               source_message_id: int | None = None) -> bool:
     """Сохраняет метаданные присланного клиентом файла (document/photo) НА
     заявке — раньше файл только пересылался владельцу через message.forward()
     и нигде не сохранялся, связь "файл ↔ заявка" существовала лишь на
@@ -1994,8 +1996,23 @@ async def record_lead_material(lead_id: int, file_id: str, file_unique_id: str, 
             # путь блокировки — сам find_lead_awaiting_file ниже, эта проверка
             # его не заменяет, а подстраховывает.
             return False
+        # The HTTP Mini App can move the attachment request to a different
+        # lead while a Telegram worker is processing the previous snapshot.
+        # Revalidate ownership and the waiting state inside the write lock.
+        if expected_user_id is not None:
+            if (lead.get("telegram", {}).get("user_id") != expected_user_id
+                    or not lead.get("awaiting_tz_file")
+                    or (lead.get("awaiting_tz_file_source") or "new") != source):
+                return False
+            if source_message_id is not None and any(
+                l.get("telegram", {}).get("user_id") == expected_user_id
+                and any(m.get("source_message_id") == source_message_id for m in l.get("materials", []))
+                for l in leads
+            ):
+                return False
         materials = lead.setdefault("materials", [])
         materials.append({
+            **({"source_message_id": source_message_id} if source_message_id is not None else {}),
             "file_id": file_id,
             "file_unique_id": file_unique_id,
             "kind": kind,
@@ -2007,6 +2024,15 @@ async def record_lead_material(lead_id: int, file_id: str, file_unique_id: str, 
         lead["updated_at"] = datetime.now(timezone.utc).isoformat()
         await _write_leads(leads)
         return True
+
+
+async def find_recorded_material(user_id: int, message_id: int) -> dict | None:
+    """Identify a repeat delivery of a Telegram message; no cross-user lookup."""
+    return next((
+        lead for lead in await _read_leads()
+        if lead.get("telegram", {}).get("user_id") == user_id
+        and any(m.get("source_message_id") == message_id for m in lead.get("materials", []))
+    ), None)
 
 
 async def find_lead_awaiting_file(user_id: int) -> dict | None:

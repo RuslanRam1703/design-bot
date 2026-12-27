@@ -1329,7 +1329,11 @@ class AdminMultiStepWizardAnchorTests(unittest.IsolatedAsyncioTestCase):
         # актуальный prompt (500) удалён, а не какое-то стороннее сообщение —
         # именно та проверка, которую старое поведение (raw message.answer)
         # не прошло бы: см. discriminating-эксперимент в отчёте.
-        cancel_msg.bot.delete_message.assert_awaited_once_with(chat_id=self.actor, message_id=500)
+        # Cancel removes only the newly uploaded, unreferenced archive cover
+        # and the current prompt; the persistent navigation remains intact.
+        self.assertEqual(cancel_msg.bot.delete_message.await_count, 2)
+        cancel_msg.bot.delete_message.assert_any_await(chat_id="@media_archive_da", message_id=1)
+        cancel_msg.bot.delete_message.assert_any_await(chat_id=self.actor, message_id=500)
         data_after = await state.get_data()
         self.assertEqual(data_after.get(flow._NAV_ANCHOR_MSG_KEY), 111)  # NAV не задет
         # content_store.add_case вызывается только на последнем шаге
@@ -13536,6 +13540,9 @@ class CaptionSourceRoutingTests(unittest.IsolatedAsyncioTestCase):
         state = await self._add_state()
         msg = make_non_image_document_message(self.actor, mime_type="image/png", caption="просто файл")
         msg.bot.send_photo = AsyncMock()
+        async def download(file_id, *, destination, timeout):
+            destination.write(b"\x89PNG\r\n\x1a\nsynthetic")
+        msg.bot.download = AsyncMock(side_effect=download)
         with patch.object(media_archive, "send_archive_photo",
                           return_value=(13, "https://t.me/media_archive_da/13")) as archive, \
              patch.object(telegram_media, "resolve_cover_url", return_value=self.TG_CDN):
