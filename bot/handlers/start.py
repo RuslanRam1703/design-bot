@@ -15,13 +15,19 @@ recovery_router = Router(name="navigation_recovery")
 logger = logging.getLogger(__name__)
 
 
-async def cmd_start(message: Message, state: FSMContext) -> None:
+async def cmd_start(message: Message, state: FSMContext, *, nav_fresh: bool = False) -> None:
     # NAV anchor (persistent reply-клавиатура) и TRANSIENT-экран — теперь
     # разделены (см. bot/flow.py, UX-аудит про исчезающую клавиатуру после
     # FAQ/admin). /start не отправляет WELCOME отдельным сообщением — он
     # либо создаёт NAV anchor с этим текстом (первое взаимодействие в
     # чате), либо просто редактирует уже существующий обратно в WELCOME.
-    await flow.reset_nav_screen(message, state)
+    if nav_fresh:
+        # Recovery just sent a message with a reply keyboard. Telegram cannot
+        # edit that carrier via editMessageText, and treating the error as a
+        # missing anchor creates a duplicate welcome. Clean only the old flow.
+        await flow.main_menu_cleanup(message, state)
+    else:
+        await flow.reset_nav_screen(message, state)
     # NAV anchor keeps the persistent reply keyboard; this separate
     # TRANSIENT screen contains the native inline entry points.
     await flow.open_flow(message, state, texts.CLIENT_HOME, await configured_client_home_keyboard())
@@ -32,7 +38,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 async def recover_menu(message: Message, state: FSMContext) -> None:
     # Explicit recovery takes precedence over every FSM text handler.
     await flow.refresh_nav_keyboard(message, state)
-    await cmd_start(message, state)
+    await cmd_start(message, state, nav_fresh=True)
 
 
 @router.message(Command("id"))

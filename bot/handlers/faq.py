@@ -3,7 +3,7 @@ import re
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot import content_store, flow, texts
 from bot.data import get_service, load_faq, load_pricing, load_ui_config
@@ -39,6 +39,15 @@ def _client_faq_items() -> list[dict]:
     return [i for i in load_faq()["faq"] if not i.get("needs_review")]
 
 
+async def _faq_screen():
+    items = await _client_faq_items_live()
+    if not items:
+        return texts.FAQ_EMPTY, InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="💬 Задать вопрос", callback_data="intake:question")],
+        ])
+    return texts.FAQ_INTRO, faq_list_keyboard(items)
+
+
 async def _send_faq_list(message: Message, state: FSMContext) -> None:
     # P1-3, Batch 13: /admin -> Меню и навигация уже позволяет выключить
     # пункт "faq" в ui_config.json, но ни одна из двух точек входа сюда
@@ -66,7 +75,8 @@ async def _send_faq_list(message: Message, state: FSMContext) -> None:
     # "освежается" автоматически внутри open_flow (см. bot/flow.py) —
     # отдельный вызов здесь больше не нужен (и раньше выполнялся уже ПОСЛЕ
     # удаления предыдущего anchor — источник отдельного regression, см. аудит).
-    await flow.open_root(message, state, texts.FAQ_INTRO, faq_list_keyboard(await _client_faq_items_live()))
+    text, markup = await _faq_screen()
+    await flow.open_root(message, state, text, markup)
 
 
 @router.message(F.text == texts.MENU_FAQ)
@@ -81,7 +91,8 @@ async def cmd_faq(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "faq:back")
 async def faq_back(callback: CallbackQuery) -> None:
-    await callback.message.edit_text(texts.FAQ_INTRO, reply_markup=faq_list_keyboard(await _client_faq_items_live()))
+    text, markup = await _faq_screen()
+    await callback.message.edit_text(text, reply_markup=markup)
     await callback.answer()
 
 
