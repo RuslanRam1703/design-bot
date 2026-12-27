@@ -1,0 +1,16 @@
+name = "rr-design-telegram-gateway"
+main = "worker.mjs"
+compatibility_date = "2026-12-27"
+[observability]
+enabled = false
+[[queues.producers]]
+binding = "UPDATES"
+queue = "rr-design-telegram-updates"
+[[queues.consumers]]
+queue = "rr-design-telegram-updates"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 5
+retry_delay = 20
+max_concurrency = 1
+dead_letter_queue = "rr-design-telegram-failed"

@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import hmac
 import logging
+import os
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -23,6 +24,7 @@ from bot.webserver import create_app
 from bot.fsm_storage import create_fsm_storage
 from bot.archive_smoke import run_archive_smoke
 from bot.notifications import retry_designer_notifications
+from bot.gateway import GatewayConfig, ReplayGuard, register
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -135,42 +137,87 @@ async def main() -> None:
 
     app = create_app(bot)
     webhook_secret = hashlib.sha256(config.BOT_TOKEN.encode("utf-8")).hexdigest()
+    gateway = GatewayConfig(
+        url=os.getenv("GATEWAY_WEBHOOK_URL", "").strip(),
+        telegram_secret=os.getenv("GATEWAY_TELEGRAM_SECRET", ""),
+        forward_hash=os.getenv("GATEWAY_FORWARD_HASH", ""),
+        previous_url=os.getenv("WEBHOOK_PREVIOUS_URL", ""),
+    )
+    if gateway.url and not content_store.is_redis_backed():
+        raise RuntimeError("Persistent storage required for gateway replay protection")
+    guard = ReplayGuard(bot.id, content_store.is_redis_backed())
+    ready = False
+
+    async def process_update(request: web.Request) -> web.Response:
+        if not ready:
+            return web.Response(status=503)
+        try:
+            payload = await request.json()
+            update = Update.model_validate(payload, context={"bot": bot})
+            if update.update_id < 0:
+                return web.Response(status=400)
+        except (ValueError, TypeError):
+            logger.warning("Invalid Telegram webhook payload")
+            return web.Response(status=400)
+        try:
+            async def dispatch():
+                await dp.feed_update(bot, update)
+            if not await guard.process(update.update_id, dispatch):
+                return web.Response(status=503)
+        except Exception as exc:
+            # Exception messages can contain client data or Telegram URLs.
+            logger.warning("Telegram delivery failed (%s)", type(exc).__name__)
+            return web.Response(status=503)
+        return web.json_response({"ok": True})
 
     async def telegram_webhook(request: web.Request) -> web.Response:
         supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
         if not supplied.isascii() or not hmac.compare_digest(supplied, webhook_secret):
             return web.Response(status=403)
-        try:
-            payload = await request.json()
-            update = Update.model_validate(payload, context={"bot": bot})
-        except (ValueError, TypeError):
-            logger.warning("Invalid Telegram webhook payload")
-            return web.Response(status=400)
-        try:
-            await dp.feed_update(bot, update)
-        except Exception:
-            logger.exception("Telegram webhook update processing failed: %s", update.update_id)
-            return web.Response(status=503)
-        return web.Response(text="OK")
+        # Keep the authenticated old route during cutover and rollback.
+        return await process_update(request)
+
+    async def telegram_gateway(request: web.Request) -> web.Response:
+        if not gateway.authorizes(request.headers.get("Authorization", "")):
+            return web.Response(status=403)
+        return await process_update(request)
+
+    async def gateway_health(request: web.Request) -> web.Response:
+        if not gateway.authorizes(request.headers.get("Authorization", "")):
+            return web.Response(status=403)
+        return web.json_response({"telegram": "connected" if ready else "starting"},
+                                 status=200 if ready else 503,
+                                 headers={"Cache-Control": "no-store"})
 
     app.router.add_post("/telegram/webhook", telegram_webhook)
+    app.router.add_post("/telegram/gateway", telegram_gateway)
+    app.router.add_get("/telegram/gateway-health", gateway_health)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host="0.0.0.0", port=config.PORT)
     await site.start()
     logger.info("Mini App сервер запущен: http://0.0.0.0:%s (снаружи — %s)", config.PORT, config.WEBAPP_URL)
 
-    await _setup_bot_commands(bot)
-    await _setup_menu_button(bot)
-    await _setup_bot_description(bot)
-    webhook_url = config.WEBAPP_URL + "/telegram/webhook"
-    await bot.set_webhook(
-        url=webhook_url,
-        secret_token=webhook_secret,
-        drop_pending_updates=False,
-        allowed_updates=dp.resolve_used_update_types(),
-    )
-    logger.info("Telegram webhook registered")
+    # Bind first, then register without resetting the existing webhook on
+    # every wake-up. Retry transient Telegram setup failures in place.
+    delay = 1
+    while True:
+        try:
+            await register(bot, dp, gateway, config.WEBAPP_URL + "/telegram/webhook",
+                           webhook_secret, logger)
+            ready = True
+            logger.info("Telegram: connected")
+            break
+        except Exception as exc:
+            logger.warning("Telegram startup retry (%s)", type(exc).__name__)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+    # Commands/description are not critical to accepting Telegram updates.
+    for setup in (_setup_bot_commands, _setup_menu_button, _setup_bot_description):
+        try:
+            await setup(bot)
+        except Exception as exc:
+            logger.warning("Telegram menu setup failed (%s)", type(exc).__name__)
     await run_archive_smoke(bot)
     # Render may suspend this web service. Telegram retries updates when it wakes.
     # Do not delete webhook on shutdown: there must be no polling dependency.

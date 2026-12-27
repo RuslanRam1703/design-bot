@@ -1016,7 +1016,7 @@ class EntryPointArchitectureTests(unittest.IsolatedAsyncioTestCase):
 
         import bot.main as bot_main
 
-        source = inspect.getsource(bot_main.main)
+        source = inspect.getsource(bot_main.main) + inspect.getsource(bot_main.register)
         self.assertIn("drop_pending_updates=False", source)
         self.assertIn("set_webhook(", source)
         self.assertNotIn("delete_webhook(", source)
