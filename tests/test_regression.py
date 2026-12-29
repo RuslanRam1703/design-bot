@@ -5953,6 +5953,8 @@ class FakeUpstash:
             return _FakeUpstashResponse(body)
         if cmd == "GET":
             result = self.store.get(args[1])
+        elif cmd == "MGET":
+            result = [self.store.get(key) for key in args[1:]]
         elif cmd == "SET":
             if "NX" in args[3:] and args[1] in self.store:
                 result = None

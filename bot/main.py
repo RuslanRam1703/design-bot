@@ -21,7 +21,7 @@ from aiohttp import web
 from bot import config, content_store, texts
 from bot.handlers import archive_setup, admin, admin_access, admin_projects, client_intake, faq, portfolio_channel, start, webapp
 from bot.webserver import create_app
-from bot.fsm_storage import create_fsm_storage
+from bot.fsm_storage import create_fsm_storage, update_scope
 from bot.archive_smoke import run_archive_smoke
 from bot.notifications import retry_designer_notifications
 from bot.gateway import GatewayConfig, ReplayGuard, register
@@ -163,7 +163,8 @@ async def main() -> None:
             return web.Response(status=400)
         try:
             async def dispatch():
-                await dp.feed_update(bot, update)
+                with update_scope(dp.storage):
+                    await dp.feed_update(bot, update)
             if not await guard.process(update.update_id, dispatch):
                 return web.Response(status=503)
         except Exception as exc:

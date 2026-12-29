@@ -459,6 +459,8 @@ async def ensure_gallery_demo_case() -> None:
 async def remove_production_demo_portfolio() -> None:
     """Remove only known sample cases, without touching owner content or media."""
     marker = "production_demo_portfolio_removed_v1"
+    if (await _read("portfolio.json")).get(marker):
+        return
     async with _lock("portfolio.json"):
         data = await _read("portfolio.json")
         if data.get(marker):
@@ -1629,22 +1631,34 @@ async def content_readiness_summary() -> dict:
     сами данные (needs_review / needs_review_fields / путь заглушки) уже
     существовали, но нигде не были собраны в одну сводку.
 
-    Multi-key read-only (Tier 2, P1-1/P2-7 design review): portfolio.json +
-    about.json + faq.json — держим все три лока на время чтения, чтобы не
-    получить сводку, посчитанную по смеси до- и после-restore состояния
-    разных файлов, если backup restore случится ровно между тремя read."""
-    async with _lock("portfolio.json", "about.json", "faq.json"):
-        placeholder_cases = sum(
-            1 for c in await list_cases()
-            if "placeholder" in (c.get("cover") or "") or _DEMO_CASE_COVER_RE.search(c.get("cover") or "")
+    Multi-key read-only: on Redis, use one atomic MGET of data and all
+    three lease keys. When a writer holds a lease, fall back to the
+    original locked snapshot so backup restore cannot produce mixed state."""
+    if _upstash_enabled():
+        names = ("portfolio.json", "about.json", "faq.json")
+        # Redis MGET is atomic. All writers/restore hold fenced per-key
+        # leases. A snapshot with no leases cannot be a mid-restore mix.
+        # If any writer is active or a data key is missing, use the existing
+        # locked path, retaining its missing-key/failure semantics.
+        raw = await asyncio.to_thread(
+            _upstash_command, "MGET", *(_LOCK_NAMESPACE + n for n in names), *names
         )
-        about_pending = len((await get_about()).get("needs_review_fields", []))
-        faq_pending = sum(1 for i in await list_faq() if i.get("needs_review"))
-        return {
-            "placeholder_cases": placeholder_cases,
-            "about_pending_fields": about_pending,
-            "faq_pending": faq_pending,
-        }
+        if isinstance(raw, list) and len(raw) == 6 and all(v is None for v in raw[:3]) and all(v is not None for v in raw[3:]):
+            portfolio, about, faq = (json.loads(v) for v in raw[3:])
+            return _readiness_counts(portfolio["cases"], about, faq["faq"])
+    async with _lock("portfolio.json", "about.json", "faq.json"):
+        return _readiness_counts(await list_cases(), await get_about(), await list_faq())
+
+
+def _readiness_counts(cases, about, faq) -> dict:
+    return {
+        "placeholder_cases": sum(
+            1 for c in cases
+            if "placeholder" in (c.get("cover") or "") or _DEMO_CASE_COVER_RE.search(c.get("cover") or "")
+        ),
+        "about_pending_fields": len(about.get("needs_review_fields", [])),
+        "faq_pending": sum(1 for i in faq if i.get("needs_review")),
+    }
 
 
 # ---- Заявки (leads) ----
