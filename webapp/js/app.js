@@ -38,6 +38,14 @@ const BUDGET_OPTIONS = [
 
 const TASK_MAXLEN = 500;
 
+// Some older Telegram WebViews support fetch/AbortController but not AbortSignal.timeout.
+function requestTimeout(ms = 20000) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 // ---- Обёртка над Telegram WebApp SDK с фолбэком для обычного браузера ----
 const realTG = window.Telegram && window.Telegram.WebApp;
 
@@ -262,9 +270,15 @@ function goBack() {
 // а просто восстанавливает state.brief при новом заходе в init().
 const BRIEF_DRAFT_STORAGE_KEY = "designAssistant.briefDraft";
 
+let lastPersistedBrief = null;
 function persistBriefDraft() {
+  if (_briefPersistDebounceTimer !== null) clearTimeout(_briefPersistDebounceTimer);
+  _briefPersistDebounceTimer = null;
   try {
-    localStorage.setItem(BRIEF_DRAFT_STORAGE_KEY, JSON.stringify(state.brief));
+    const serialized = JSON.stringify(state.brief);
+    if (serialized === lastPersistedBrief) return;
+    localStorage.setItem(BRIEF_DRAFT_STORAGE_KEY, serialized);
+    lastPersistedBrief = serialized;
   } catch (e) {
     // приватный режим браузера / переполненная квота — черновик просто не переживёт перезапуск
   }
@@ -280,8 +294,14 @@ function persistBriefDraft() {
 // Debounce — тот же persistBriefDraft(), просто с задержкой и БЕЗ render():
 // ни один DOM-узел не трогается, фокус/курсор не задеты.
 let _briefPersistDebounceTimer = null;
+function flushPendingBrief() {
+  if (_briefPersistDebounceTimer !== null) persistBriefDraft();
+}
+// A WebView can close within the 400ms input debounce; save only pending edits.
+window.addEventListener?.("pagehide", flushPendingBrief);
+document.addEventListener("visibilitychange", () => { if (document.hidden) flushPendingBrief(); });
 function persistBriefDraftDebounced() {
-  clearTimeout(_briefPersistDebounceTimer);
+  if (_briefPersistDebounceTimer !== null) clearTimeout(_briefPersistDebounceTimer);
   _briefPersistDebounceTimer = setTimeout(persistBriefDraft, 400);
 }
 
@@ -314,6 +334,9 @@ function briefDraftHasProgress(b) {
 }
 
 function clearBriefDraft() {
+  if (_briefPersistDebounceTimer !== null) clearTimeout(_briefPersistDebounceTimer);
+  _briefPersistDebounceTimer = null;
+  lastPersistedBrief = null;
   try {
     localStorage.removeItem(BRIEF_DRAFT_STORAGE_KEY);
   } catch (e) {
@@ -379,17 +402,36 @@ async function init() {
   const previewCaseId = new URLSearchParams(window.location.search).get("preview_case");
   const getContent = async (name) => {
     const suffix = name === "portfolio.json" && previewCaseId ? "?preview_case=" + encodeURIComponent(previewCaseId) : name === "ui_config.json" && new URLSearchParams(window.location.search).get("preview_appearance") === "1" ? "?preview_appearance=1" : "";
-    const response = await fetch(apiUrl(`/data/${name}${suffix}`), { headers: publicHeaders, signal: AbortSignal.timeout(20000) });
+    const response = await fetch(apiUrl(`/data/${name}${suffix}`), { headers: publicHeaders, signal: requestTimeout() });
     if (response.status === 403) throw new Error("ACCESS_DENIED");
     if (response.status === 401) throw new Error("TELEGRAM_REQUIRED");
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.json();
   };
+  const path = (window.location.pathname || "").replace(/\/+$/, "");
+  const params = new URLSearchParams(window.location.search);
+  const initialScreen = path.endsWith("/calculator") ? "calculator"
+    : path.endsWith("/brief") ? "brief"
+    : path.endsWith("/about") ? "about"
+    : path.endsWith("/myleads") ? "myleads"
+    : path.endsWith("/portfolio") ? "portfolio"
+    : params.get("screen");
+  const galleryDemo = params.get("gallery_demo") === "1" || realTG?.initDataUnsafe?.start_param === "gallery_demo";
+  const intendedScreen = previewCaseId || galleryDemo ? "portfolio"
+    : ["calculator", "brief", "about", "myleads"].includes(initialScreen) ? initialScreen : "portfolio";
+  const firstSection = sectionForScreen[intendedScreen];
+  let firstContent;
   let uiConfig;
   try {
     if (window.DesignAssistantBoot) await window.DesignAssistantBoot.ready;
     const draftMigration = window.DesignAssistantBoot?.migrateDraft() || Promise.resolve();
-    uiConfig = await getContent("ui_config.json");
+    // Fetch only the requested section alongside configuration. Both requests
+    // retain independent server-side authorization; no content is rendered
+    // until configuration has succeeded and the menu has been applied.
+    const configRequest = getContent("ui_config.json");
+    if (firstSection) firstContent = getContent(firstSection + ".json").then(
+      data => ({ data }), error => ({ error }));
+    uiConfig = await configRequest;
     await draftMigration;
     if (uiConfig.content_epoch) {
       try {
@@ -439,29 +481,22 @@ async function init() {
   // может переиспользовать уже открытый WebView и не перечитывать
   // query-строку при повторном запуске). ?screen= оставлен как запасной
   // вариант для ручного тестирования в браузере.
-  const path = window.location.pathname.replace(/\/+$/, "");
-  const params = new URLSearchParams(window.location.search);
-  const initialScreen = path.endsWith("/calculator") ? "calculator"
-    : path.endsWith("/brief") ? "brief"
-    : path.endsWith("/about") ? "about"
-    : path.endsWith("/myleads") ? "myleads"
-    : path.endsWith("/portfolio") ? "portfolio"
-    : params.get("screen");
-  if (initialScreen === "calculator") state.screen = "calculator";
-  else if (initialScreen === "brief") state.screen = "brief";
-  else if (initialScreen === "about") state.screen = "about";
-  else if (initialScreen === "myleads") state.screen = "myleads";
-  else state.screen = "portfolio";
+  state.screen = intendedScreen;
 
   // Если админ выключил именно этот экран в /admin -> Меню и навигация —
   // не показываем пустой/битый вид, откатываемся на портфолио.
   const menu = state.uiConfig.menu || {};
   if (menu[state.screen] === false) state.screen = TAB_SCREENS.find(tab => menu[tab.id] !== false)?.id || "unavailable";
 
-  const galleryDemo = params.get("gallery_demo") === "1" || realTG?.initDataUnsafe?.start_param === "gallery_demo";
   if (previewCaseId || galleryDemo) state.screen = "portfolio";
   sectionLoader = async key => {
-    state[key] = await getContent(key + ".json");
+    if (key === firstSection && firstContent) {
+      const pending = firstContent;
+      firstContent = null;
+      const result = await pending;
+      if (result.error) throw result.error;
+      state[key] = result.data;
+    } else state[key] = await getContent(key + ".json");
     if (key === "pricing" && state.brief.serviceId) {
       const service = state.pricing.services.find(item => item.id === state.brief.serviceId);
       if (service) state.brief.serviceName = service.name;
@@ -483,6 +518,7 @@ async function init() {
       }
     }
   };
+  if (sectionForScreen[state.screen] !== firstSection) firstContent = null;
   ownerCasePreview = Boolean(previewCaseId);
 
   render();
@@ -719,7 +755,12 @@ function escapeHtml(str) {
 // старые записи как были относительными путями, так и остаются.
 function imageSrc(path) {
   if (typeof path !== "string" || !path.trim()) return "";
-  return /^https?:\/\//i.test(path) ? path : apiUrl(`/${path.replace(/^\/+/, "")}`);
+  if (/^https?:\/\//i.test(path)) return path;
+  const relative = path.replace(/^\/+/, "");
+  // Only immutable packaged illustrations are served by the CDN. Uploaded
+  // project media keeps its original URL and access policy.
+  if (/^img\/(?:portfolio\/demo_case_(?:[1-9]|10)\.svg|gallery-demo\/(?:long|portrait|wide)\.svg|about\/avatar_placeholder\.svg)$/.test(relative)) return "/" + relative;
+  return apiUrl("/" + relative);
 }
 
 // ---- Экран: Портфолио ----
@@ -1010,7 +1051,7 @@ async function saveGalleryEditor() {
   try {
     const response = await fetch(apiUrl("/api/owner/case-gallery"), {
       method: "POST",
-      signal: AbortSignal.timeout(20000),
+      signal: requestTimeout(),
       headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": TG.initData() },
       body: JSON.stringify({
         case_id: state.currentCase.id, revision: state.portfolio.revision,
@@ -1799,7 +1840,7 @@ async function submitBrief() {
   try {
     const res = await fetch(apiUrl("/api/leads"), {
       method: "POST",
-      signal: AbortSignal.timeout(20000),
+      signal: requestTimeout(),
       headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": TG.initData() },
       body: JSON.stringify(payload),
     });
@@ -2154,10 +2195,22 @@ function myLeadDateLines(lead) {
   return { createdDate, updatedDate, updatedDiffers };
 }
 
-async function fetchMyLeads() {
-  const initData = TG.initData();
+let myLeadsRequestVersion = 0;
+function scheduleMyLeads() {
+  const version = ++myLeadsRequestVersion;
   state.myLeads.status = "loading";
-  render();
+  setTimeout(() => {
+    if (version !== myLeadsRequestVersion) return;
+    if (state.screen !== "myleads") {
+      state.myLeads.status = "idle";
+      return;
+    }
+    void fetchMyLeads(version);
+  }, 0);
+}
+
+async function fetchMyLeads(version) {
+  const initData = TG.initData();
   try {
     // Раньше при пустом initData запрос вообще не уходил на сервер — это
     // означало отсутствие каких-либо логов, когда initData пуст у реального
@@ -2165,7 +2218,7 @@ async function fetchMyLeads() {
     // уходит всегда, с диагностическими заголовками (не влияют на решение
     // сервера пустить/не пустить — только на то, что попадает в лог).
     const res = await fetch(apiUrl("/api/my-leads"), {
-      signal: AbortSignal.timeout(20000),
+      signal: requestTimeout(),
       headers: {
         "X-Telegram-Init-Data": initData,
         "X-Debug-Platform": realTG?.platform || "",
@@ -2185,18 +2238,22 @@ async function fetchMyLeads() {
         "X-Debug-InitData-Ascii-Only": String(/^[\x00-\x7F]*$/.test(initData)),
       },
     });
+    if (version !== myLeadsRequestVersion) return;
     if (res.status === 401) {
       state.myLeads.status = initData ? "error" : "no-telegram";
-      render();
-      return;
+    } else {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const items = await res.json();
+      if (version !== myLeadsRequestVersion) return;
+      state.myLeads.items = items;
+      state.myLeads.status = "loaded";
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    state.myLeads.items = await res.json();
-    state.myLeads.status = "loaded";
   } catch (e) {
+    if (version !== myLeadsRequestVersion) return;
     state.myLeads.status = "error";
   }
-  render();
+  // An old response must not rebuild another screen while someone types.
+  if (state.screen === "myleads" && !state.myLeads.selected) render();
 }
 
 function renderMyLeads() {
@@ -2208,7 +2265,7 @@ function renderMyLeads() {
   if (m.status === "idle") {
     // Первый заход на экран в этой сессии — запускаем загрузку и сразу
     // показываем лоадер, сам fetch довызовет render() по завершении.
-    setTimeout(fetchMyLeads, 0);
+    scheduleMyLeads();
     return header + `<div class="empty-state">Загрузка…</div>`;
   }
   if (m.status === "loading") {
@@ -2362,7 +2419,7 @@ function closeMyLeadDetail() {
 
 function attachMyLeadsEvents() {
   const retryBtn = document.getElementById("my-leads-retry");
-  if (retryBtn) retryBtn.addEventListener("click", fetchMyLeads);
+  if (retryBtn) retryBtn.addEventListener("click", () => { scheduleMyLeads(); render(); });
   document.querySelectorAll("[data-lead-id]").forEach((el) =>
     el.addEventListener("click", () => {
       const lead = state.myLeads.items.find((l) => l.id === Number(el.dataset.leadId));
@@ -2574,7 +2631,7 @@ async function submitSupplement() {
     };
     const res = await fetch(apiUrl("/api/leads"), {
       method: "POST",
-      signal: AbortSignal.timeout(20000),
+      signal: requestTimeout(),
       headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": TG.initData() },
       body: JSON.stringify(s.pendingRequest),
     });

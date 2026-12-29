@@ -1,5 +1,6 @@
 """Export only the existing webapp; no data, server files, tokens or dependencies."""
 import json
+from html import escape
 import os
 import re
 import shutil
@@ -20,11 +21,12 @@ def build(output: Path, api_origin: str, revision: str = '') -> None:
         raise ValueError('Use static-dist or an external build directory')
     if output.exists():
         shutil.rmtree(output)
-    shutil.copytree(ROOT / 'webapp', output)
+    shutil.copytree(ROOT / 'webapp', output, ignore=shutil.ignore_patterns('tests'))
     (output / 'js/runtime-config.js').write_text(
         'window.DESIGN_ASSISTANT_CONFIG = Object.freeze(' + json.dumps({'apiOrigin': api_origin}) + ');\n', encoding='utf-8')
     revision = revision if re.fullmatch(r'[0-9a-f]{40}', revision) else ''
     html = (output / 'index.html').read_text(encoding='utf-8')
+    html = html.replace('</head>', f'<link rel="preconnect" href="{escape(api_origin, quote=True)}" crossorigin />\n</head>')
     if revision:
         html = re.sub(r'((?:src|href)="/(?:js|css)/[^"?]+)(")', rf'\1?v={revision}\2', html)
     (output / 'index.html').write_text(html, encoding='utf-8')

@@ -50,11 +50,11 @@ a { color:var(--link); text-decoration:none; } a:hover { text-decoration:underli
 
 /* Navigation is solid, not blurred: predictable contrast and low GPU cost. */
 .tab-bar { position:fixed; z-index:10; left:50%; transform:translateX(-50%); bottom:max(12px,env(safe-area-inset-bottom,0px)); width:min(560px,calc(100% - 24px)); display:flex; padding:7px; background:var(--bg-secondary); border:1px solid var(--border); border-radius:21px; box-shadow:0 8px 28px rgba(0,0,0,.22); }
-.tab-item { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:52px; padding:6px 3px; border:0; border-radius:14px; background:transparent; color:var(--hint); font-size:10.5px; }
+.tab-item { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:52px; padding:6px 3px; border:0; border-radius:14px; background:transparent; color:var(--hint); font-size:12px; }
 .tab-item.active { background:var(--soft); color:var(--accent); }
 .tab-icon { display:flex; align-items:center; justify-content:center; }
 .tab-icon svg { width:21px; height:21px; }
-.tab-label { white-space:nowrap; }
+.tab-label { white-space:normal; text-align:center; line-height:1.2; overflow-wrap:anywhere; }
 
 .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:48px; padding:13px 17px; border:1px solid transparent; border-radius:14px; font-size:14px; font-weight:650; line-height:1.4; text-align:center; }
 .btn-primary { background:linear-gradient(115deg,#385ad7,#6350cb); color:var(--button-text); border-color:rgba(171,187,255,.24); box-shadow:0 4px 13px rgba(48,65,157,.18); }

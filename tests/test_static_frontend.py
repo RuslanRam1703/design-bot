@@ -108,9 +108,11 @@ class StaticExportTests(unittest.TestCase):
             self.assertFalse((output / 'data').exists())
             self.assertFalse((output / '.env').exists())
             self.assertFalse((output / 'bot').exists())
+            self.assertFalse((output / 'tests').exists())
             self.assertIn('https://backend.example', (output / 'js/runtime-config.js').read_text())
             html = (output / 'index.html').read_text()
             self.assertIn('boot-screen', html)
+            self.assertIn('<link rel="preconnect" href="https://backend.example" crossorigin />', html)
             self.assertIn('?v=' + 'a' * 40, html)
             for route in ROUTES:
                 self.assertEqual((output / route / 'index.html').read_text(), html)

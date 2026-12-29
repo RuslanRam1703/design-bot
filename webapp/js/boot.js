@@ -22,7 +22,8 @@
   let activeRequest = null;
   let finished = false;
   let backendReady = !apiOrigin;
-  let slowTimer, deadlineTimer;
+  let slowTimer, deadlineTimer, flightTimer;
+  let flightAllowed = false;
 
   function apiUrl(path) {
     if (!path.startsWith("/") || path.startsWith("//")) throw new Error("Invalid API path");
@@ -129,7 +130,7 @@
   const cruiseStart = 1.5;
   function syncFlight() {
     if (!flight) return;
-    if (lifetime.signal.aborted || document.hidden || motion?.matches ||
+    if (!flightAllowed || lifetime.signal.aborted || document.hidden || motion?.matches ||
         (typeof navigator !== "undefined" && navigator.connection?.saveData)) {
       flight.pause();
       flight.classList.remove("is-playing");
@@ -150,6 +151,7 @@
   function cleanup() {
     clearTimeout(slowTimer);
     clearTimeout(deadlineTimer);
+    clearTimeout(flightTimer);
     lifetime.abort();
     syncFlight();
     document.removeEventListener("visibilitychange", onVisibility);
@@ -179,6 +181,8 @@
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide, { once: true });
   onVisibility();
+  // Warm opens use the poster only; retain the original flight for real waits.
+  flightTimer = setTimeout(() => { flightAllowed = true; syncFlight(); }, 750);
   // Browsers may restore a page from bfcache after pagehide aborted startup.
   window.addEventListener("pageshow", event => { if (event.persisted && !finished) window.location.reload(); });
   retry?.addEventListener("click", () => window.location.reload());
