@@ -183,7 +183,7 @@
   window.addEventListener("pageshow", event => { if (event.persisted && !finished) window.location.reload(); });
   retry?.addEventListener("click", () => window.location.reload());
   slowTimer = setTimeout(() => {
-    if (detail && !finished) detail.textContent = backendReady ? "Подготавливаем содержимое. Ещё немного…" : "Запускаем сервер после перерыва. Это может занять около минуты.";
+    if (detail && !finished) detail.textContent = backendReady ? "Подготавливаем содержимое. Ещё немного…" : "Сервер запускается после паузы. Обычно это занимает до минуты.";
   }, 8000);
   deadlineTimer = setTimeout(() => fail("Сервер пока не отвечает."), 90000);
   const ready = apiOrigin ? waitForBackend() : Promise.resolve();
