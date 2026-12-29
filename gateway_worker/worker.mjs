@@ -80,12 +80,8 @@ async function request(req,env){
 }
 async function deliver(update,env,network=fetch){
   if(!configured(env)||!accepted(update,env))throw new Error('invalid queue configuration or update');
-  // The actual request is the trigger; no periodic ping or health check.
-  // Wait for readiness; a sleeping Render edge can return 502 or HTML.
-  const health=await network(BACKEND+'/telegram/gateway-health',{method:'GET',redirect:'error',headers:{'Authorization':'Bearer '+env.FORWARD_SECRET},signal:AbortSignal.timeout(70000)});
-  if(!health.ok)throw new Error('backend unavailable');
-  const status=await health.json();
-  if(status.telegram!=='connected')throw new Error('backend not ready');
+  // POST itself wakes Render and returns 503 until the bot is ready.
+  // Avoid a redundant network round-trip; ack only on durable backend confirmation.
   const r=await network(BACKEND+'/telegram/gateway',{method:'POST',redirect:'error',
     headers:{'Authorization':'Bearer '+env.FORWARD_SECRET,'Content-Type':'application/json'},
     body:JSON.stringify(update),signal:AbortSignal.timeout(125000)});
@@ -96,7 +92,7 @@ async function deliver(update,env,network=fetch){
 async function consume(batch,env){
   for(const msg of batch.messages){
     try{await deliver(await openEnvelope(msg.body,env),env);msg.ack()}
-    catch{msg.retry({delaySeconds:Math.min(90,20*Math.max(1,msg.attempts||1))})}
+    catch{msg.retry({delaySeconds:(msg.attempts||1)<=1?5:Math.min(90,20*msg.attempts)})}
   }
 }
 export {request,deliver,consume,accepted,seal,openEnvelope};

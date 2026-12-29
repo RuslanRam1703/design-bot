@@ -11,7 +11,7 @@ Only authenticated Telegram updates go to the queue. The Worker processes
 metadata in memory and stores authenticated ciphertext with a fresh nonce.
 The backend maintains access controls and durable update-ID deduplication
 in the existing Redis. Actual client media file bytes and Mini App endpoints
-continue along their existing paths. No cron or scheduled keepalive is used.
+continue along their existing paths. No cron or scheduled keepalive is used. Each queued update is delivered by one authenticated POST; the same endpoint returns 503 until ready. The first retry waits five seconds, subsequent retries keep the existing bounded backoff. The queue retains ordering and Redis replay protection.
 Cloudflare is a processor, not end-to-end encryption against Cloudflare.
 
 Deploy Worker and bind both queues before setting Render variables.

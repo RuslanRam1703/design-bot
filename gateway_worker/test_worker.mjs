@@ -16,8 +16,27 @@ test('preserves public client, callback and portfolio channel updates',async()=>
  }
  added=[];assert.equal((await request(post({update_id:100,inline_query:{}}),env)).status,200);assert.equal(added.length,0);
 });
-test('only active update wakes backend and uses separate credential',async()=>{const calls=[];await deliver(update,env,async(url,init)=>{calls.push([url,init]);return url.endsWith('/telegram/gateway-health')?Response.json({telegram:'connected'}):Response.json({ok:true})});assert.equal(calls.length,2);assert.equal(calls[0][1].method,'GET');assert.equal(calls[0][1].headers.Authorization,'Bearer '+b);assert.equal(calls[1][1].headers.Authorization,'Bearer '+b);assert.equal(JSON.parse(calls[1][1].body).update_id,100)});
-test('does not forward when backend still starting',async()=>{let calls=0;await assert.rejects(deliver(update,env,async()=>{calls++;return Response.json({telegram:'starting'})}));assert.equal(calls,1)});
+test('single authenticated POST both wakes and delivers',async()=>{
+ const calls=[];await deliver(update,env,async(url,init)=>{calls.push([url,init]);return Response.json({ok:true})});
+ assert.equal(calls.length,1);assert.ok(calls[0][0].endsWith('/telegram/gateway'));
+ assert.equal(calls[0][1].method,'POST');assert.equal(calls[0][1].headers.Authorization,'Bearer '+b);
+ assert.equal(JSON.parse(calls[0][1].body).update_id,100);
+});
+test('failed or unready backend never confirms delivery',async()=>{
+ for(const response of [new Response('starting',{status:503}),new Response('bad gateway',{status:502}),new Response('<html>starting</html>'),Response.json({ok:false})]){
+  let calls=0;await assert.rejects(deliver(update,env,async()=>{calls++;return response}));assert.equal(calls,1);
+ }
+});
+test('encrypted update is retried after temporary failure and acknowledged only after success',async(t)=>{
+ const body=await seal(update,env);let ack=0;const delays=[];let calls=0;
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+  calls++;assert.ok(url.endsWith('/telegram/gateway'));assert.deepEqual(JSON.parse(init.body),update);
+  return calls===1?new Response('starting',{status:503}):Response.json({ok:true});
+ });
+ const msg={body,attempts:1,ack(){ack++},retry(o){delays.push(o.delaySeconds)}};
+ await consume({messages:[msg]},env);assert.equal(ack,0);assert.deepEqual(delays,[5]);
+ msg.attempts=2;await consume({messages:[msg]},env);assert.equal(ack,1);assert.equal(calls,2);
+});
 test('rejects unknown message, no backend access',async()=>{let calls=0;await assert.rejects(deliver({update_id:200},env,async()=>{calls++}));assert.equal(calls,0)});
 test('consumer retries failed delivery without losing queued command',async()=>{let ack=0,retry=0;await consume({messages:[{body:{update_id:23},attempts:1,ack(){ack++},retry(){retry++}}]},env);assert.equal(ack,0);assert.equal(retry,1)});
 test('configured health uses no backend or queue',async()=>{added=[];const req=new Request('https://test.workers.dev/health');assert.equal((await request(req,env)).status,200);assert.equal(added.length,0)});
